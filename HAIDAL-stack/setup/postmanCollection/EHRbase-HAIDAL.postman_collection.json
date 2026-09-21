@@ -1,0 +1,286 @@
+{
+  "info": {
+    "name": "EHRbase - HAIDAL / IBD Cohort",
+    "description": "General-purpose Postman collection for EHRbase (openEHR). Includes health, templates, EHRs, compositions, and AQL queries. Updated to query IBD compositions reliably via template_id and display names.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "EHRBASE_BASE_URL", "value": "http://127.0.0.1:8080/ehrbase" },
+    { "key": "EHRBASE_USER", "value": "myuser" },
+    { "key": "EHRBASE_PASSWORD", "value": "change-me" },
+
+    { "key": "EHR_ID", "value": "" },
+    { "key": "COMPOSITION_UID", "value": "" }
+  ],
+  "auth": {
+    "type": "basic",
+    "basic": [
+      { "key": "username", "value": "{{EHRBASE_USER}}", "type": "string" },
+      { "key": "password", "value": "{{EHRBASE_PASSWORD}}", "type": "string" }
+    ]
+  },
+  "item": [
+    {
+      "name": "Health",
+      "item": [
+        {
+          "name": "Health check (UI root)",
+          "request": {
+            "method": "GET",
+            "url": "{{EHRBASE_BASE_URL}}/"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Templates",
+      "item": [
+        {
+          "name": "List templates (OPT) - adl1.4",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Accept", "value": "application/json" }
+            ],
+            "url": "{{EHRBASE_BASE_URL}}/rest/openehr/v1/definition/template/adl1.4"
+          }
+        }
+      ]
+    },
+    {
+      "name": "EHR",
+      "item": [
+        {
+          "name": "Create EHR (simple empty POST)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" }
+            ],
+            "url": "{{EHRBASE_BASE_URL}}/rest/openehr/v1/ehr"
+          }
+        },
+        {
+          "name": "Create EHR (with EHR_STATUS body)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"_type\": \"EHR_STATUS\",\n  \"subject\": {\n    \"external_ref\": {\n      \"id\": { \"value\": \"TEST-001\" },\n      \"namespace\": \"IBD-COHORT\",\n      \"type\": \"PERSON\"\n    }\n  },\n  \"is_queryable\": true,\n  \"is_modifiable\": true\n}"
+            },
+            "url": "{{EHRBASE_BASE_URL}}/rest/openehr/v1/ehr"
+          }
+        },
+        {
+          "name": "Get EHR by ID",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Accept", "value": "application/json" }
+            ],
+            "url": "{{EHRBASE_BASE_URL}}/rest/openehr/v1/ehr/{{EHR_ID}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "AQL - General",
+      "item": [
+        {
+          "name": "List EHR IDs",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"q\": \"SELECT e/ehr_id/value FROM EHR e LIMIT 20\" }"
+            },
+            "url": "{{EHRBASE_BASE_URL}}/rest/openehr/v1/query/aql"
+          }
+        },
+        {
+          "name": "List Subject IDs",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"q\": \"SELECT s/subject/external_ref/id/value, s/subject/external_ref/namespace FROM EHR e CONTAINS EHR_STATUS s LIMIT 20\" }"
+            },
+            "url": "{{EHRBASE_BASE_URL}}/rest/openehr/v1/query/aql"
+          }
+        },
+        {
+          "name": "Count Compositions",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"q\": \"SELECT COUNT(c) FROM COMPOSITION c\" }"
+            },
+            "url": "{{EHRBASE_BASE_URL}}/rest/openehr/v1/query/aql"
+          }
+        },
+        {
+          "name": "List Composition Names (discover display names)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"q\": \"SELECT DISTINCT c/name/value FROM COMPOSITION c\" }"
+            },
+            "url": "{{EHRBASE_BASE_URL}}/rest/openehr/v1/query/aql"
+          }
+        },
+        {
+          "name": "Count Compositions per Template ID",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"q\": \"SELECT c/archetype_details/template_id/value, COUNT(c) FROM COMPOSITION c GROUP BY c/archetype_details/template_id/value\" }"
+            },
+            "url": "{{EHRBASE_BASE_URL}}/rest/openehr/v1/query/aql"
+          }
+        }
+      ]
+    },
+    {
+      "name": "AQL - IBD (Reliable)",
+      "item": [
+        {
+          "name": "IBD Intake (by template_id)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"q\": \"SELECT c/uid/value, c/name/value FROM COMPOSITION c WHERE c/archetype_details/template_id/value = 'ibd_specific_intake_visit' LIMIT 50\" }"
+            },
+            "url": "{{EHRBASE_BASE_URL}}/rest/openehr/v1/query/aql"
+          }
+        },
+        {
+          "name": "IBD Follow-up (by template_id)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"q\": \"SELECT c/uid/value, c/name/value FROM COMPOSITION c WHERE c/archetype_details/template_id/value = 'ibd_specific_follow-up_visit' LIMIT 50\" }"
+            },
+            "url": "{{EHRBASE_BASE_URL}}/rest/openehr/v1/query/aql"
+          }
+        },
+        {
+          "name": "IBD Intake (by display name) — if your DB uses this name",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"q\": \"SELECT c/uid/value FROM COMPOSITION c WHERE c/name/value = 'IBD-specific intake visit' LIMIT 50\" }"
+            },
+            "url": "{{EHRBASE_BASE_URL}}/rest/openehr/v1/query/aql"
+          }
+        },
+        {
+          "name": "IBD Follow-up (by display name) — if your DB uses this name",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"q\": \"SELECT c/uid/value FROM COMPOSITION c WHERE c/name/value = 'IBD-specific follow-up visit' LIMIT 50\" }"
+            },
+            "url": "{{EHRBASE_BASE_URL}}/rest/openehr/v1/query/aql"
+          }
+        },
+        {
+          "name": "Vaccinatie/Screening (by display name)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"q\": \"SELECT c/uid/value FROM COMPOSITION c WHERE c/name/value = 'Vaccinatie/Screening' LIMIT 50\" }"
+            },
+            "url": "{{EHRBASE_BASE_URL}}/rest/openehr/v1/query/aql"
+          }
+        },
+        {
+          "name": "Informed consent (by display name)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"q\": \"SELECT c/uid/value FROM COMPOSITION c WHERE c/name/value = 'Informed consent' LIMIT 50\" }"
+            },
+            "url": "{{EHRBASE_BASE_URL}}/rest/openehr/v1/query/aql"
+          }
+        }
+      ]
+    },
+    {
+      "name": "AQL - Raw Runner",
+      "item": [
+        {
+          "name": "Run custom AQL",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"q\": \"SELECT c FROM COMPOSITION c LIMIT 5\" }"
+            },
+            "url": "{{EHRBASE_BASE_URL}}/rest/openehr/v1/query/aql"
+          }
+        }
+      ]
+    }
+  ]
+}

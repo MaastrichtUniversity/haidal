@@ -1,0 +1,302 @@
+# ==============================================================================
+# HAIDAL VM1 — openEHR / ETL
+#
+# Long-running services:
+#   - ehrdb
+#   - ehrbase
+#   - eos-tool
+#
+# Controlled pipeline jobs (profile: pipeline):
+#   - ibd-etl
+#   - api-seeder
+#   - omop-postfix
+#
+# VM1 connects to OMOP PostgreSQL on VM2 through OMOP_DB_HOST:OMOP_DB_PORT.
+# No Docker network spans both VMs.
+# ==============================================================================
+
+x-vm1-internal-no-proxy: &vm1-internal-no-proxy
+  NO_PROXY: "localhost,127.0.0.1,::1,ehrbase,ehrdb,eos-tool,${OMOP_DB_HOST}"
+  no_proxy: "localhost,127.0.0.1,::1,ehrbase,ehrdb,eos-tool,${OMOP_DB_HOST}"
+
+services:
+  ehrdb:
+    image: docker.io/ehrbase/ehrbase-v2-postgres:16.2@sha256:abe14e8f9ba33cabc9946c6c17c5aa95b64b35387f266cd20a894149203196d7
+    environment:
+      POSTGRES_USER: "${EHRDB_SUPERUSER:?EHRDB_SUPERUSER must be set}"
+      POSTGRES_PASSWORD: "${EHRDB_SUPERPASS:?EHRDB_SUPERPASS must be set}"
+      PGDATA: /var/lib/postgresql/data/pgdata
+      EHRBASE_USER_ADMIN: "${EHRBASE_DB_USER_ADMIN:?EHRBASE_DB_USER_ADMIN must be set}"
+      EHRBASE_PASSWORD_ADMIN: "${EHRBASE_DB_PASS_ADMIN:?EHRBASE_DB_PASS_ADMIN must be set}"
+      EHRBASE_USER: "${EHRBASE_DB_USER:?EHRBASE_DB_USER must be set}"
+      EHRBASE_PASSWORD: "${EHRBASE_DB_PASS:?EHRBASE_DB_PASS must be set}"
+    volumes:
+      - ehrdb-pgdata:/var/lib/postgresql/data/pgdata
+    networks:
+      - ehrbase-net
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -h localhost -U "$$POSTGRES_USER"
+      interval: 10s
+      timeout: 5s
+      retries: 70
+    restart: unless-stopped
+
+  ehrbase:
+    image: docker.io/ehrbase/ehrbase@sha256:6f95647c841c014c3924a84fc8e169b79429cc231e01706e930886ff45914b78
+    depends_on:
+      ehrdb:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://ehrdb:5432/ehrbase
+      DB_USER_ADMIN: "${EHRBASE_DB_USER_ADMIN:?EHRBASE_DB_USER_ADMIN must be set}"
+      DB_PASS_ADMIN: "${EHRBASE_DB_PASS_ADMIN:?EHRBASE_DB_PASS_ADMIN must be set}"
+      DB_USER: "${EHRBASE_DB_USER:?EHRBASE_DB_USER must be set}"
+      DB_PASS: "${EHRBASE_DB_PASS:?EHRBASE_DB_PASS must be set}"
+      SECURITY_AUTHTYPE: BASIC
+      SECURITY_AUTHUSER: "${EHRBASE_BASIC_USER:?EHRBASE_BASIC_USER must be set}"
+      SECURITY_AUTHPASSWORD: "${EHRBASE_BASIC_PASS:?EHRBASE_BASIC_PASS must be set}"
+      SECURITY_AUTHADMINUSER: "${EHRBASE_AUTHADMIN_USER:?EHRBASE_AUTHADMIN_USER must be set}"
+      SECURITY_AUTHADMINPASSWORD: "${EHRBASE_AUTHADMIN_PASS:?EHRBASE_AUTHADMIN_PASS must be set}"
+    ports:
+      - "${EHRBASE_BIND_ADDRESS:-127.0.0.1}:${EHRBASE_HOST_PORT:-8080}:8080"
+    networks:
+      - ehrbase-net
+    restart: unless-stopped
+
+  eos-tool:
+    image: ghcr.io/sevkohler/eos@sha256:e92baaa035fadb942c57dc7be30de117905ec451fa317d189fc322cc2c3bbd33
+    platform: linux/amd64
+    environment:
+      SPRING_DATASOURCE_URL: "jdbc:postgresql://${OMOP_DB_HOST:?OMOP_DB_HOST must be set}:${OMOP_DB_PORT:-5436}/${CDM_DB_NAME:?CDM_DB_NAME must be set}"
+      SPRING_DATASOURCE_USERNAME: "${CDM_DB_USER:?CDM_DB_USER must be set}"
+      SPRING_DATASOURCE_PASSWORD: "${CDM_DB_PASSWORD:?CDM_DB_PASSWORD must be set}"
+      SPRING_JPA_PROPERTIES_HIBERNATE_DEFAULT_SCHEMA: "${CDM_SCHEMA:-omop}"
+      EOS_CDM_DATABASE_NAME: "${CDM_DB_NAME:?CDM_DB_NAME must be set}"
+      EOS_CDM_SCHEMA: "${CDM_SCHEMA:-omop}"
+      SPRING_JPA_HIBERNATE_DDL_AUTO: none
+      EOS_OPENEHR_BASE_URL: "${EHRBASE_BASE_URL:?EHRBASE_BASE_URL must be set}/"
+      EOS_OPENEHR_SECURITY_TYPE: BASIC
+      EOS_OPENEHR_SECURITY_USER_NAME: "${EHRBASE_BASIC_USER:?EHRBASE_BASIC_USER must be set}"
+      EOS_OPENEHR_SECURITY_USER_PASSWORD: "${EHRBASE_BASIC_PASS:?EHRBASE_BASIC_PASS must be set}"
+      <<: *vm1-internal-no-proxy
+    expose:
+      - "8081"
+    networks:
+      - ehrbase-net
+      - eos-net
+    depends_on:
+      ehrbase:
+        condition: service_started
+    restart: unless-stopped
+
+  ibd-etl:
+    profiles:
+      - pipeline
+    image: docker.io/library/python:3.11-slim@sha256:6d85378d88a19cd4d76079817532d62232be95757cb45945a99fec8e8084b9c2
+    restart: "no"
+    depends_on:
+      ehrbase:
+        condition: service_started
+    networks:
+      - ehrbase-net
+    volumes:
+      - ../../IBD_ETL:/work/IBD_ETL:ro
+      - "${IBD_EXCEL_HOST_PATH:-../../IBD_ETL/data/ibd_merge.xlsx}:/data/input.xlsx:ro"
+    environment:
+      EHRBASE_BASE_URL: "${EHRBASE_BASE_URL:?EHRBASE_BASE_URL must be set}"
+      EHRBASE_API_BASE_URL: "${EHRBASE_API_BASE_URL:?EHRBASE_API_BASE_URL must be set}"
+      EHRBASE_USER: "${EHRBASE_BASIC_USER:?EHRBASE_BASIC_USER must be set}"
+      EHRBASE_PASSWORD: "${EHRBASE_BASIC_PASS:?EHRBASE_BASIC_PASS must be set}"
+      EHRBASE_SUBJECT_NAMESPACE: "${EHRBASE_SUBJECT_NAMESPACE:-IBD-COHORT}"
+      RUN_AQL_CHECKS: "${RUN_AQL_CHECKS:-false}"
+      AQL_SUBJECT_ID: "${AQL_SUBJECT_ID:-}"
+      EXCEL_PATH: /data/input.xlsx
+      OPT_DIR: templates/opt
+      ADL_VERSION: "${ADL_VERSION:-adl1.4}"
+      RUN_MODE: ehr
+      <<: *vm1-internal-no-proxy
+    entrypoint:
+      - /bin/bash
+      - -lc
+    command:
+      - |
+        set -Eeuo pipefail
+
+        echo "== [ibd-etl] START EHR UPLOAD =="
+
+        echo "== [ibd-etl] Installing OS and Python dependencies =="
+        apt-get update -qq
+        apt-get install -y -qq curl jq
+        rm -rf /var/lib/apt/lists/*
+
+        pip install --no-cache-dir -q \
+          pandas \
+          openpyxl \
+          requests \
+          pyyaml \
+          psycopg2-binary
+
+        echo "== [ibd-etl] Waiting for the authenticated EHRbase API =="
+
+        python - <<'PY'
+        import os
+        import time
+
+        import requests
+        from requests.auth import HTTPBasicAuth
+
+        user = os.environ["EHRBASE_USER"]
+        password = os.environ["EHRBASE_PASSWORD"]
+        api_base_url = os.environ["EHRBASE_API_BASE_URL"].rstrip("/")
+        adl_version = os.environ.get("ADL_VERSION", "adl1.4")
+        url = f"{api_base_url}/definition/template/{adl_version}"
+
+        for attempt in range(1, 121):
+            try:
+                response = requests.get(
+                    url,
+                    auth=HTTPBasicAuth(user, password),
+                    timeout=5,
+                )
+
+                if response.status_code < 500:
+                    print(
+                        "EHRbase reachable. "
+                        f"HTTP {response.status_code}"
+                    )
+                    raise SystemExit(0)
+
+                print(
+                    "EHRbase not ready yet. "
+                    f"HTTP {response.status_code}"
+                )
+            except requests.RequestException as exc:
+                print(f"EHRbase not reachable yet: {exc}")
+
+            time.sleep(3)
+
+        raise SystemExit(
+            "EHRbase did not become reachable in time"
+        )
+        PY
+
+        cd /work/IBD_ETL
+
+        bash ./upload_templates_to_ehrbase.sh
+
+        python ./ibd_etl.py \
+          --excel "$${EXCEL_PATH:-/data/input.xlsx}" \
+          --config ./mapping.yaml
+
+        case "$${RUN_AQL_CHECKS:-false}" in
+          true|TRUE|1|yes|YES)
+            echo "== [ibd-etl] Running post-ETL AQL validation =="
+
+            if [[ -n "$${AQL_SUBJECT_ID:-}" ]]; then
+              bash ./run_aql_checks.sh "$${AQL_SUBJECT_ID}"
+            else
+              bash ./run_aql_checks.sh
+            fi
+            ;;
+          *)
+            echo "== [ibd-etl] AQL validation disabled =="
+            ;;
+        esac
+
+  api-seeder:
+    profiles:
+      - pipeline
+    image: docker.io/curlimages/curl@sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a
+    restart: "no"
+    environment:
+      <<: *vm1-internal-no-proxy
+    depends_on:
+      eos-tool:
+        condition: service_started
+      ibd-etl:
+        condition: service_completed_successfully
+    networks:
+      - eos-net
+    command: >
+      /bin/sh -c "
+        echo 'Waiting for the EOS API...';
+        until curl -sS http://eos-tool:8081 > /dev/null 2>&1; do
+          echo 'EOS API not ready; waiting 5 seconds...';
+          sleep 5;
+        done;
+
+        echo 'Triggering EOS person conversion...';
+        curl -fsS -X POST http://eos-tool:8081/person || exit 1;
+
+        echo 'Triggering EOS EHR conversion...';
+        curl -fsS -X POST http://eos-tool:8081/ehr || exit 1;
+
+        echo 'Waiting 15 seconds for EOS database writes...';
+        sleep 15;
+
+        echo 'EOS conversion triggers completed.';
+      "
+
+  omop-postfix:
+    profiles:
+      - pipeline
+    image: docker.io/library/python:3.11-slim@sha256:6d85378d88a19cd4d76079817532d62232be95757cb45945a99fec8e8084b9c2
+    restart: "no"
+    depends_on:
+      api-seeder:
+        condition: service_completed_successfully
+    networks:
+      - ehrbase-net
+    volumes:
+      - ../../IBD_ETL:/work/IBD_ETL:ro
+      - "${IBD_EXCEL_HOST_PATH:-../../IBD_ETL/data/ibd_merge.xlsx}:/data/input.xlsx:ro"
+    environment:
+      EHRBASE_BASE_URL: "${EHRBASE_BASE_URL:?EHRBASE_BASE_URL must be set}"
+      EHRBASE_API_BASE_URL: "${EHRBASE_API_BASE_URL:?EHRBASE_API_BASE_URL must be set}"
+      EHRBASE_USER: "${EHRBASE_BASIC_USER:?EHRBASE_BASIC_USER must be set}"
+      EHRBASE_PASSWORD: "${EHRBASE_BASIC_PASS:?EHRBASE_BASIC_PASS must be set}"
+      EHRBASE_SUBJECT_NAMESPACE: "${EHRBASE_SUBJECT_NAMESPACE:-IBD-COHORT}"
+      OMOP_DB_HOST: "${OMOP_DB_HOST:?OMOP_DB_HOST must be set}"
+      OMOP_DB_PORT: "${OMOP_DB_PORT:-5436}"
+      CDM_DB_NAME: "${CDM_DB_NAME:?CDM_DB_NAME must be set}"
+      CDM_DB_USER: "${CDM_DB_USER:?CDM_DB_USER must be set}"
+      CDM_DB_PASSWORD: "${CDM_DB_PASSWORD:?CDM_DB_PASSWORD must be set}"
+      CDM_SCHEMA: "${CDM_SCHEMA:-omop}"
+      OMOP_POSTGRES_DSN: "${OMOP_POSTGRES_DSN:?OMOP_POSTGRES_DSN must be set}"
+      EXCEL_PATH: /data/input.xlsx
+      RUN_MODE: omop
+      <<: *vm1-internal-no-proxy
+    entrypoint:
+      - /bin/bash
+      - -lc
+    command:
+      - |
+        set -Eeuo pipefail
+
+        echo "== [omop-postfix] START OMOP DEMOGRAPHIC FIX =="
+
+        pip install --no-cache-dir -q \
+          pandas \
+          openpyxl \
+          requests \
+          pyyaml \
+          psycopg2-binary
+
+        cd /work/IBD_ETL
+
+        python ./ibd_etl.py \
+          --excel "$${EXCEL_PATH:-/data/input.xlsx}" \
+          --config ./mapping.yaml
+
+volumes:
+  ehrdb-pgdata:
+    name: ehrdb-pgdata
+
+networks:
+  ehrbase-net:
+    driver: bridge
+
+  eos-net:
+    driver: bridge

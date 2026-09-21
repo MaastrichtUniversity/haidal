@@ -1,0 +1,37 @@
+# ---------- Basic server identity ----------
+description: HAIDAL local
+server_name: haidal
+
+# ---------- Bind + URL ----------
+ip: 0.0.0.0
+port: 80
+api_path: /api
+# Inside Docker the UI talks to the hostname "vantage6-server"
+server_url: http://vantage6-server
+
+# ---------- Database (SQLAlchemy URI) ----------
+uri: postgresql://v6:v6pass@v6-postgres:5432/v6
+
+# ---------- Security / auth ----------
+allow_drop_all: false
+two_factor_auth: false
+# Set a stable secret so tokens remain valid across restarts
+jwt_secret_key: change-me-super-secret
+
+# ---------- Logging (top-level block) ----------
+logging:
+  level: INFO
+  file: /mnt/log/server_user.log
+  use_console: true
+  backup_count: 5
+  max_size: 1024
+  format: "%(asctime)s - %(name)-14s - %(levelname)-8s - %(message)s"
+  datefmt: "%Y-%m-%d %H:%M:%S"
+
+# ---------- RabbitMQ (URI form is easiest) ----------
+rabbitmq:
+  uri: amqp://guest:guest@v6-rabbitmq:5672/
+
+# ---------- CORS so the UI can call the API ----------
+cors_allowed_origins:
+  - http://localhost:7600

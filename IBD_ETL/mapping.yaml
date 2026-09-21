@@ -1,0 +1,129 @@
+# mapping.yaml
+
+#
+# The connection values below are safe local PoC fallbacks.
+# Two-VM deployments override them through environment variables.
+# Do not place real acceptance or production credentials in this file.
+
+ehrbase:
+  base_url: "http://ehrbase:8080/ehrbase/rest/openehr/v1"
+  auth:
+    username: myuser
+    password: change-me
+  subject_namespace: "IBD-COHORT"
+
+# OMOP CDM connection details (if needed for direct DB access instead of API)
+omop:
+  host: "haidal-cdm"
+  port: 5432
+  dbname: "haidal"
+  user: "postgres"
+  password: "postgres"
+  schema: "omop"
+
+sync_demographics_to_omop:
+  enabled: true
+  template_id: "generic_static_omop" 
+  gender_m_concept_id: 8507
+  gender_f_concept_id: 8532
+
+sheets:
+
+# ---------------------------
+# Sheet: gene (2)
+# Template: generic_static_omop
+# ---------------------------
+- sheet_name: "gene (2)"
+  template_id: "generic_static_omop"
+  subject_id_column: "id" # 
+  unique_per_subject: true
+
+  mappings:
+    # composition time
+    "Datum tijd": "generic_static_omop/context/start_time"
+
+    # Administrative sex (DV_TEXT in this template)
+    "Gender-Geslacht": "generic_static_omop/gender/administrative_gender"
+
+    # Diagnosis onset (DV_DATE_TIME)
+    "Date of diagnosis (Age of diagnosis)": "generic_static_omop/date_of_diagnosis/date_time_clinically_recognised"
+
+
+# ---------------------------
+# Sheet: IBD.generic_
+# Template: ibd_generic_clinical_omop
+# ---------------------------
+- sheet_name: "IBD.generic_"
+  template_id: "ibd_generic_clinical_omop"
+  subject_id_column: "patient ID"
+  unique_per_subject: false
+  mappings:
+    # Vitals
+    "Height (m)": "ibd_generic_clinical_omop/vitals_height_weight_bmi/height_length/any_event:0/height_length"
+    "weight": "ibd_generic_clinical_omop/vitals_height_weight_bmi/body_weight/any_event:0/weight"
+    "BMI": "ibd_generic_clinical_omop/vitals_height_weight_bmi/body_mass_index_bmi/any_event:0/body_mass_index"
+    
+    # Lifestyle (Smoking)
+    "Smoking-Tabak gebruik status": "ibd_generic_clinical_omop/lifestyle/tobacco_smoking_summary/overall_status"
+    
+    # Comorbidities
+    "Name of Comorbidity-Comorbiditeit/Diagnose/1/Naam diagnose": "ibd_generic_clinical_omop/comorbidities/problem_diagnosis/problem_diagnosis_name"
+    "Date of diagnose of Comorbidity-Comorbiditeit/Diagnose/1/Datum diagnose": "ibd_generic_clinical_omop/comorbidities/problem_diagnosis/date_time_clinically_recognised"
+    
+    # Labs 
+    "C-Reactive Protein": "ibd_generic_clinical_omop/lab_1_crp/laboratory_test_result/any_event:0/laboratory_analyte_result/analyte_result"
+    "Fecal calprotectin": "ibd_generic_clinical_omop/lab_2_calprotectin/laboratory_test_result/any_event:0/laboratory_analyte_result/analyte_result"
+    
+    # Montreal Classification (Stays the same)
+    "Disease location at start of the drug (Montreal)": "ibd_generic_clinical_omop/montreal_classification_location_behavior/location/problem_diagnosis_name"
+    "Disease behavior at start of the drug (Montreal)": "ibd_generic_clinical_omop/montreal_classification_location_behavior/behavior/problem_diagnosis_name"
+    
+    # Medications (Putting /text_value back so EHRbase knows which choice to use)
+    "Drug": "ibd_generic_clinical_omop/medications/medication_summary/medication_name"
+    "Drug dose": "ibd_generic_clinical_omop/medications/medication_summary/episode:0/episode_amount/text_value"
+    "Drug interval": "ibd_generic_clinical_omop/medications/medication_summary/episode:0/description" 
+
+- sheet_name: "Follow_u"
+  template_id: "ibd_follow_up_omop"
+  subject_id_column: "patient ID"
+  unique_per_subject: False
+  mappings:
+    "IBD type -IBD-type bij bezoek?": "ibd_follow_up_omop/ibd_type/problem_diagnosis/problem_diagnosis_name"
+
+
+- sheet_name: "intake_v"
+  template_id: "ibd_specific_intake_visit_omop"
+  subject_id_column: "patient ID"
+  unique_per_subject: False
+  mappings:
+    # Context
+    "IBDcontrol questions": "ibd_specific_intake_visit_omop/context/start_time"
+    
+    # Diagnosis & Prior Therapies
+    "IBD-form -Medische geschiedenis van IBD/Diagnose/1/Clinical diagnosis": "ibd_specific_intake_visit_omop/diagnosis_prior_therapies/ibd_diagnosis/problem_diagnosis_name"
+    "Prior Therapies-Medische geschiedenis van IBD/Heeft u een medische voorgeschied": "ibd_specific_intake_visit_omop/diagnosis_prior_therapies/prior_therapies/any_event:0/any_symptoms_or_signs"
+
+    # Drug 1 
+    "Drug type 1 (Thiopurine) IBD-specifieke medicatie/Medicatie/1/Product code": "ibd_specific_intake_visit_omop/medicataion/drug_type1/medication_name"
+    "Drug type 1 exposure start_date-IBD-specifieke medicatie/Medicatie/1/Startda": "ibd_specific_intake_visit_omop/medicataion/drug_type1/onset_of_use"
+    "Drug type 1 exposure end_date-IBD-specifieke medicatie/Medicatie/1/Stopda": "ibd_specific_intake_visit_omop/medicataion/drug_type1/cessation_of_use"
+
+    # Drug 2
+    "Drug type 2 (Biological) IBD-specifieke medicatie/Medicatie/1/Product code": "ibd_specific_intake_visit_omop/medicataion/drug_type_2/medication_name"
+    "Drug type 2 exposure start_date-IBD-specifieke medicatie/Medicatie/1/Startda": "ibd_specific_intake_visit_omop/medicataion/drug_type_2/onset_of_use"
+    "Drug type 2 exposure end_date-IBD-specifieke medicatie/Medicatie/1/Stopdatum": "ibd_specific_intake_visit_omop/medicataion/drug_type_2/cessation_of_use"
+
+    # Scores 
+    "Clinical disease activity ( MIAH)": "ibd_specific_intake_visit_omop/scores_and_clinical_activity/miah_score/any_event:0/laboratory_analyte_result/analyte_result"
+    "Total score (0-16)": "ibd_specific_intake_visit_omop/scores_and_clinical_activity/total_score/any_event:0/laboratory_analyte_result/analyte_result"
+    "PRIQ questions outcomes": "ibd_specific_intake_visit_omop/questionnaires_and_outcomes/priq_outcomes/any_event:0/laboratory_analyte_result/analyte_result"
+
+    # Questionnaire 
+    "IBD-Control Q1": "ibd_specific_intake_visit_omop/questionnaires_and_outcomes/ibd_control_questionnaire/any_event:0/specific_symptom_sign:0/presence"
+    "IBD-Control Q2": "ibd_specific_intake_visit_omop/questionnaires_and_outcomes/ibd_control_questionnaire/any_event:0/specific_symptom_sign:1/presence"
+    "IBD-Control Q3": "ibd_specific_intake_visit_omop/questionnaires_and_outcomes/ibd_control_questionnaire/any_event:0/specific_symptom_sign:2/presence"
+    "IBD-Control Q4": "ibd_specific_intake_visit_omop/questionnaires_and_outcomes/ibd_control_questionnaire/any_event:0/specific_symptom_sign:3/presence"
+    "IBD-Control Q5": "ibd_specific_intake_visit_omop/questionnaires_and_outcomes/ibd_control_questionnaire/any_event:0/specific_symptom_sign:4/presence"
+    "IBD-Control Q6": "ibd_specific_intake_visit_omop/questionnaires_and_outcomes/ibd_control_questionnaire/any_event:0/specific_symptom_sign:5/presence"
+    "IBD-Control Q7": "ibd_specific_intake_visit_omop/questionnaires_and_outcomes/ibd_control_questionnaire/any_event:0/specific_symptom_sign:6/presence"
+    "IBD-Control Q8": "ibd_specific_intake_visit_omop/questionnaires_and_outcomes/ibd_control_questionnaire/any_event:0/specific_symptom_sign:7/presence"

@@ -1,0 +1,343 @@
+# =============================================================================
+# HAIDAL VM2 — OMOP / Analytics
+#
+# Core services:
+#   - OMOP CDM PostgreSQL
+#   - OHDSI WebAPI
+#   - OHDSI ATLAS
+#   - Internal Traefik router
+#   - HTTPS nginx entry point
+#
+# Optional controlled jobs:
+#   - Achilles, enabled only with --profile achilles
+#
+# The Vantage6 node will be added separately after the approved central-server
+# configuration and node credentials are available.
+# =============================================================================
+
+services:
+  # ===========================================================================
+  # OMOP CDM PostgreSQL
+  # ===========================================================================
+
+  haidal-cdm:
+    image: docker.io/datahubmaastricht/haidal-cdm@sha256:93c73d3ca3d1958ff21b7c48441e623179578033527dbda01bf6927cc63df909
+    platform: linux/amd64
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: ${CDM_DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${CDM_DB_PASSWORD}
+      CDM_SCHEMA: ${CDM_SCHEMA}
+
+    command:
+      - postgres
+      - -c
+      - max_wal_size=4GB
+      - -c
+      - checkpoint_timeout=30min
+
+    ports:
+      - "${OMOP_BIND_ADDRESS:-127.0.0.1}:${OMOP_HOST_PORT:-5436}:5432"
+
+    volumes:
+      - omop-pgdata:/var/lib/postgresql/data
+
+    networks:
+      - omop-net
+
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          PGPASSWORD="$$POSTGRES_PASSWORD"
+          pg_isready
+          -h 127.0.0.1
+          -U "$$POSTGRES_USER"
+          -d "${CDM_DB_NAME:-haidal}" &&
+          PGPASSWORD="$$POSTGRES_PASSWORD"
+          psql
+          -h 127.0.0.1
+          -U "$$POSTGRES_USER"
+          -d "${CDM_DB_NAME:-haidal}"
+          -tAc
+          "SELECT to_regclass('${CDM_SCHEMA:-omop}.person') IS NOT NULL;" |
+          grep -qx t
+      interval: 10s
+      timeout: 5s
+      retries: 180
+      start_period: 30s
+
+  # ===========================================================================
+  # WebAPI source configuration
+  #
+  # This required one-shot job configures the restored EUNOMIA and IBD source
+  # rows using the credentials already supplied through vm2.env. It does not
+  # change the PostgreSQL role password or the source_daimon mappings.
+  # ===========================================================================
+
+  webapi-source-init:
+    image: docker.io/datahubmaastricht/haidal-cdm@sha256:93c73d3ca3d1958ff21b7c48441e623179578033527dbda01bf6927cc63df909
+    platform: linux/amd64
+    restart: "no"
+    user: postgres
+    ipc: none
+    read_only: true
+    privileged: false
+
+    depends_on:
+      haidal-cdm:
+        condition: service_healthy
+
+    environment:
+      PGHOST: haidal-cdm
+      PGPORT: "5432"
+      PGDATABASE: ${WEBAPI_DB_NAME}
+      PGUSER: ${CDM_DB_USER}
+      PGPASSWORD: ${CDM_DB_PASSWORD}
+
+      CDM_DB_NAME: ${CDM_DB_NAME}
+      CDM_DB_USER: ${CDM_DB_USER}
+      CDM_DB_PASSWORD: ${CDM_DB_PASSWORD}
+      WEBAPI_DB_NAME: ${WEBAPI_DB_NAME}
+
+      WEBAPI_SOURCE_INIT_TIMEOUT_SECONDS: ${WEBAPI_SOURCE_INIT_TIMEOUT_SECONDS:-900}
+
+    entrypoint:
+      - /bin/bash
+      - /opt/haidal/vm2-init/configure-webapi-sources.sh
+
+    volumes:
+      - ./vm2-init:/opt/haidal/vm2-init:ro
+
+    networks:
+      - omop-net
+
+  # ===========================================================================
+  # OHDSI WebAPI
+  # ===========================================================================
+
+  ohdsi-webapi:
+    image: docker.io/ohdsi/webapi@sha256:09a8af62f640b533bb308e5b18d2a2f55a916ebacbff139824fe042d9c94e88d
+    restart: unless-stopped
+    ipc: none
+    read_only: true
+    privileged: false
+
+    tmpfs:
+      - /tmp
+
+    environment:
+      DATASOURCE_DRIVERCLASSNAME: org.postgresql.Driver
+      DATASOURCE_USERNAME: ${CDM_DB_USER}
+      DATASOURCE_PASSWORD: ${CDM_DB_PASSWORD}
+      DATASOURCE_URL: jdbc:postgresql://haidal-cdm:5432/${WEBAPI_DB_NAME}
+
+      DATASOURCE_OHDSI_SCHEMA: webapi
+
+      SPRING_JPA_PROPERTIES_HIBERNATE_DIALECT: org.hibernate.dialect.PostgreSQLDialect
+      SPRING_JPA_PROPERTIES_HIBERNATE_DEFAULT_SCHEMA: webapi
+      SPRING_BATCH_REPOSITORY_TABLEPREFIX: webapi.BATCH_
+
+      FLYWAY_DATASOURCE_DRIVERCLASSNAME: org.postgresql.Driver
+      FLYWAY_DATASOURCE_USERNAME: ${CDM_DB_USER}
+      FLYWAY_DATASOURCE_PASSWORD: ${CDM_DB_PASSWORD}
+      FLYWAY_DATASOURCE_URL: jdbc:postgresql://haidal-cdm:5432/${WEBAPI_DB_NAME}
+
+      FLYWAY_LOCATIONS: classpath:db/migration/postgresql
+      FLYWAY_PLACEHOLDERS_OHDSISCHEMA: webapi
+      FLYWAY_SCHEMAS: webapi
+      FLYWAY_BASELINEONMIGRATE: "true"
+      FLYWAY_TABLE: schema_history
+      flyway_baselineVersionAsString: "2.2.5.20180212152023"
+      FLYWAY_BASELINEDESCRIPTION: Base Migration
+
+      SECURITY_CORS_ENABLED: "true"
+      SECURITY_ORIGIN: "https://${BROADSEA_HOST}"
+
+    depends_on:
+      haidal-cdm:
+        condition: service_healthy
+      webapi-source-init:
+        condition: service_completed_successfully
+
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.ohdsi-webapi.rule=Host(`${BROADSEA_HOST}`) && PathPrefix(`/WebAPI`)"
+      - "traefik.http.routers.ohdsi-webapi.entrypoints=web"
+
+    networks:
+      - omop-net
+
+  # ===========================================================================
+  # OHDSI ATLAS
+  # ===========================================================================
+
+  ohdsi-atlas:
+    image: docker.io/ohdsi/atlas@sha256:6814e8c5b5366b50bc197b1eb2881689e5852784742b91b9636eec514f5a555e
+    restart: unless-stopped
+    ipc: none
+    privileged: false
+
+    environment:
+      WEBAPI_URL: "https://${BROADSEA_HOST}/WebAPI/"
+
+    depends_on:
+      ohdsi-webapi:
+        condition: service_started
+
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.ohdsi-atlas.rule=Host(`${BROADSEA_HOST}`) && PathPrefix(`/atlas`)"
+      - "traefik.http.routers.ohdsi-atlas.entrypoints=web"
+
+    networks:
+      - omop-net
+
+  # ===========================================================================
+  # Internal Traefik router
+  #
+  # Traefik is not published on the VM host. The dashboard and insecure API
+  # are disabled. Only nginx can reach its HTTP entry point through omop-net.
+  # ===========================================================================
+
+  traefik:
+    image: docker.io/library/traefik:v2.11.33@sha256:bb58a3046a925d974492f2a8d12af98b44a7ed039a46d3ade1ecf470a1af96c3
+    restart: unless-stopped
+    ipc: none
+    read_only: true
+
+    command:
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      # - "--providers.docker.network=omop-net"
+      - "--entrypoints.web.address=:80"
+      - "--api.dashboard=false"
+      - "--api.insecure=false"
+
+    # Traefik routes only to services on the local Docker network.
+    # Docker client defaults may inject institutional proxy variables into
+    # containers. Clear them here so internal backend traffic never leaves
+    # the Docker network through the HTTP proxy.
+    environment:
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      ALL_PROXY: ""
+      NO_PROXY: "*"
+      http_proxy: ""
+      https_proxy: ""
+      all_proxy: ""
+      no_proxy: "*"
+      
+    expose:
+      - "80"
+
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+    networks:
+      - omop-net
+
+  # ===========================================================================
+  # VPN-accessible HTTPS entry point
+  #
+  # nginx terminates TLS on port 443 and forwards approved application paths
+  # to the internal Traefik router.
+  # ===========================================================================
+
+  haidal-nginx:
+    image: docker.io/library/nginx@sha256:6e23479198b998e5e25921dff8455837c7636a67111a04a635cf1bb363d199dc
+    restart: unless-stopped
+    ipc: none
+    read_only: true
+    privileged: false
+
+    depends_on:
+      traefik:
+        condition: service_started
+
+    ports:
+      - "${HTTPS_BIND_ADDRESS:-127.0.0.1}:${HTTPS_HOST_PORT:-443}:443"
+
+    volumes:
+      - ./nginx/conf.d/haidal.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${TLS_CERT_HOST_PATH}:/etc/nginx/tls/haidal.crt:ro
+      - ${TLS_KEY_HOST_PATH}:/etc/nginx/tls/haidal.key:ro
+
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+      - /tmp
+
+    networks:
+      - omop-net
+
+  # ===========================================================================
+  # Optional controlled Achilles job
+  #
+  # Run explicitly:
+  #
+  # docker compose \
+  #   --env-file env/vm2.env \
+  #   -f compose.vm2.yaml \
+  #   --profile achilles \
+  #   run --rm achilles-runner
+  # ===========================================================================
+
+  achilles-runner:
+    image: docker.io/ohdsi/broadsea-achilles@sha256:9bae4871c3e1465f1a721fe3215f8a5fec5f2c2928408d9330a64ab32bfd6866
+    profiles:
+      - achilles
+    restart: "no"
+    user: root
+
+    depends_on:
+      haidal-cdm:
+        condition: service_healthy
+
+    environment:
+      CDM_SERVER: haidal-cdm/${CDM_DB_NAME}
+      CDM_USER: ${CDM_DB_USER}
+      CDM_PASS: ${CDM_DB_PASSWORD}
+      CDM_SCHEMA: ${CDM_SCHEMA}
+      RESULTS_SCHEMA: omop_results
+      CDM_VERSION: "5.4"
+
+    command: >
+      Rscript -e '
+        cat("Loading Achilles...\n");
+        library(Achilles);
+        library(DatabaseConnector);
+
+        cat("Connecting to the OMOP database...\n");
+        connectionDetails <- createConnectionDetails(
+          dbms = "postgresql",
+          server = Sys.getenv("CDM_SERVER"),
+          user = Sys.getenv("CDM_USER"),
+          password = Sys.getenv("CDM_PASS")
+        );
+
+        cat("Running Achilles database calculations...\n");
+        achilles(
+          connectionDetails = connectionDetails,
+          cdmDatabaseSchema = Sys.getenv("CDM_SCHEMA"),
+          resultsDatabaseSchema = Sys.getenv("RESULTS_SCHEMA"),
+          vocabDatabaseSchema = Sys.getenv("CDM_SCHEMA"),
+          cdmVersion = Sys.getenv("CDM_VERSION"),
+          outputFolder = "/tmp/achilles-output"
+        );
+
+        cat("Achilles generation completed successfully.\n");
+      '
+
+    networks:
+      - omop-net
+
+volumes:
+  omop-pgdata:
+    name: omop-pgdata
+
+networks:
+  omop-net:
+    driver: bridge

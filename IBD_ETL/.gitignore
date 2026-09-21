@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+.venv/
+venv/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Logs
+*.log
+
+# Keep synthetic HAIDAL IBD demo dataset
+!IBD_ETL/data/ibd_merge.xlsx
+!data/ibd_merge.xlsx
+
+# Local environment files - never commit real secrets
+.env
+
+# Keep example environment files tracked
+!.env.example
+!**/.env.example
+
