@@ -247,7 +247,7 @@ services:
   # ===========================================================================
 
   haidal-nginx:
-    image: docker.io/library/nginx@sha256:6e23479198b998e5e25921dff8455837c7636a67111a04a635cf1bb363d199dc
+    image: docker.io/library/nginx:1.30.7@sha256:7fad6c0dff97965adbddf28027d934b111fc0221a554315dc274712f3fba24d3
     restart: unless-stopped
     ipc: none
     read_only: true
